@@ -24,8 +24,32 @@ import { encodeTexture, textureWriter } from './textures.js'
 // level's own extras say which it is, how many vertices it holds and the
 // share of the screen it shows down to, so it can be told apart in Blender
 // or an engine. The impostor may be the last level
+//
+// With growth, the tree's meshes carry what the app grows a new tree in
+// from, as glTF attributes of their own, which three.js loads in lower
+// case: on the wood, each vertex's _GROWBIRTH, 0 at the ground to 1 at the
+// farthest tip, and the centre of its ring and the root of its branch it
+// slides out from, _GROWCENTER and _GROWROOT; on the leaves, each card's
+// _GROWSTART, where in the growth it starts popping, and the centre of its
+// clump it pops out from, _GROWPIVOT. The README's grow snippets read them
 
 const hex = (color) => `#${color.getHexString()}`
+
+// The attributes each mesh carries, by their names in the GLB, which the
+// exporter writes in upper case after an underscore, and on the tree's
+// geometries. Growing it in adds its own
+const WOOD = { position: 'position', normal: 'normal', uv: 'uv' }
+const LEAVES = { ...WOOD, color: 'color' }
+const WOOD_GROWTH = { growBirth: 'birth', growCenter: 'growCenter', growRoot: 'growRoot' }
+const LEAF_GROWTH = { growStart: 'growStart', growPivot: 'growPivot' }
+
+// A geometry with some of another's attributes, renamed, and its index
+function only(geometry, names) {
+  const kept = new THREE.BufferGeometry()
+  for (const [to, from] of Object.entries(names)) kept.setAttribute(to, geometry.attributes[from])
+  kept.setIndex(geometry.index)
+  return kept
+}
 
 // The leaf texture as glTF wants it: white leaves, cut out by alpha, or a
 // dropped image's colours, cut out by its leaves
@@ -56,8 +80,8 @@ function cutout(leaves, colors) {
 // tree: { wood, leaves }, the wood's geometry and the leaves baked; or
 // levels, each { wood, leaves, coverage }, the first the tree as it is; or
 // impostor: { atlas, frames, crops, center, radius }, alone or after the
-// levels
-export async function exportGlb({ tree, levels, impostor, barkColors, species, seed, name }) {
+// levels. growth adds the attributes for growing the tree in
+export async function exportGlb({ tree, levels, impostor, growth = false, barkColors, species, seed, name }) {
   const scene = new THREE.Scene()
   scene.name = 'Just a simple tree'
   scene.userData = { species, seed }
@@ -100,17 +124,13 @@ export async function exportGlb({ tree, levels, impostor, barkColors, species, s
   function meshes({ wood, leaves }, suffix = '') {
     const found = []
     if (wood.attributes.position.count > 0) {
-      const geometry = new THREE.BufferGeometry()
-      geometry.setAttribute('position', wood.attributes.position)
-      geometry.setAttribute('normal', wood.attributes.normal)
-      geometry.setAttribute('uv', wood.attributes.uv)
-      geometry.setIndex(wood.index)
-      const mesh = new THREE.Mesh(geometry, bark)
+      const mesh = new THREE.Mesh(only(wood, { ...WOOD, ...(growth && WOOD_GROWTH) }), bark)
       mesh.name = `wood${suffix}`
       found.push(mesh)
     }
     for (const part of leaves.parts) {
-      const mesh = new THREE.Mesh(part.geometry, leavesOf(part, leaves))
+      const geometry = only(part.geometry, { ...LEAVES, ...(growth && LEAF_GROWTH) })
+      const mesh = new THREE.Mesh(geometry, leavesOf(part, leaves))
       mesh.name = `${part.name}${suffix}`
       found.push(mesh)
     }

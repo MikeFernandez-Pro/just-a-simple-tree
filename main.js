@@ -747,6 +747,7 @@ woodControls.push(wireframeControl, woodColors);
 // the sky above it. How each goes is set in the panel's Export section,
 // which the menu's last choice opens
 const exportParams = {
+  treeGrowth: false, // the tree's: the attributes for growing it in, in a game
   textureSize: "2048",
   textureAlpha: false, // RGBA on a clear background, rather than RGB on the theme's
   spriteAngles: "8",
@@ -757,6 +758,7 @@ const exportParams = {
   impostorShadow: true, // a quad on the ground under it, with its shadow
   lodLevels: LEVELS.length, // tree + LODs': the tree and its lighter copies, all of them
   lodImpostor: true, // and the impostor after them, as its own folder makes it
+  lodGrowth: false, // and the levels' attributes for growing them in
 };
 // An impostor's atlas sizes, pixels a side, and its views a side. More
 // views share the same pixels: past 12 each gets too few to be worth the
@@ -835,6 +837,7 @@ const EXPORTS = [
     run: async () =>
       exportGlb({
         tree: { wood: tree.geometry, leaves: foliage.bake() },
+        growth: exportParams.treeGrowth,
         barkColors,
         species: params.species,
         seed: params.seed,
@@ -854,6 +857,7 @@ const EXPORTS = [
               exportParams.impostorAtlas,
             )
           : null,
+        growth: exportParams.lodGrowth,
         barkColors,
         species: params.species,
         seed: params.seed,
@@ -1198,15 +1202,18 @@ const darknessControl = shadowFolder
 // How the export menu's choices are made, everything written as PNGs: the
 // texture's size and background; the sprite sheet's views, their size and
 // how far above level they look from; the impostor's views a side and its
-// atlas's size. Each has its own folder, the tree's only its button, and
-// each folder ends in an export button doing what its choice in the menu
-// does, through the bar, so one export still runs at a time
+// atlas's size; and whether the tree and its levels carry what grows them
+// in. Each has its own folder, and each folder ends in an export button
+// doing what its choice in the menu does, through the bar, so one export
+// still runs at a time
 const exporting = renderer.inspector.createParameters("Export");
 function exportButton(folder, label) {
   const { run } = EXPORTS.find((choice) => choice.label === label);
   folder.add({ export: () => bar.run(run) }, "export");
 }
-exportButton(exporting.addFolder("tree"), "tree");
+const treeFolder = exporting.addFolder("tree");
+treeFolder.add(exportParams, "treeGrowth").name("growth attributes");
+exportButton(treeFolder, "tree");
 // The tree and its lighter copies: how many levels, the tree included, and
 // whether the impostor comes after them, made as the impostor's folder
 // says. Under them, how many vertices each level holds, counted a moment
@@ -1221,6 +1228,7 @@ lodFolder
   .add(exportParams, "lodImpostor")
   .name("impostor level")
   .onChange(showLevelCounts);
+lodFolder.add(exportParams, "lodGrowth").name("growth attributes");
 const levelRows = [...LEVELS.map((_, i) => `LOD${i}`), "impostor"].map(
   (label) => {
     const value = createValueSpan();

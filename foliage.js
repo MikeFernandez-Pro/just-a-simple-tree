@@ -33,7 +33,7 @@ import {
 import { GOLDEN_ANGLE, mulberry32, SIDE, UP } from './wood.js'
 import { ALBEDO, celShade, linear, LUMA, sunDirection, tintShadow, toneMapped } from './shading.js'
 import { swept } from './transition.js'
-import { burst, grownLeaf } from './regenerate.js'
+import { burst, grownLeaf, leafStart } from './regenerate.js'
 import { downwind, flutter, liftBelow, packSwing, sway, unpackSwing } from './wind.js'
 import { holographic, updated } from './hologram.js'
 
@@ -137,6 +137,14 @@ function cardLife(age, order) {
   const turned = smoothstep(age, turnAt, turnAt + CHANGE)
   const dropped = smoothstep(age, turnAt + DROP_AFTER, turnAt + DROP_AFTER + CHANGE)
   return { unfolded, turned, dropped, size: lerp(YOUNG_SIZE, 1, unfolded) * (1 - dropped), out: lerp(YOUNG_REACH, 1, unfolded) }
+}
+
+// TSL's hash of a whole number on the CPU, 0 to 1, the same as the shader's,
+// so the export gives each card the jitter it has on screen
+function hashOf(seed) {
+  const state = (Math.imul(seed, 747796405) + 2891336453) >>> 0
+  const word = Math.imul((state >>> ((state >>> 28) + 4)) ^ state, 277803737) >>> 0
+  return (((word >>> 22) ^ word) >>> 0) / 2 ** 32
 }
 
 // The same in the shader, from nodes
@@ -592,7 +600,9 @@ export function createFoliage() {
       .lerp(resting.fromArray(cardA.array, n * 4), out)
   }
 
-  // Some of the cards, each { n, variant, size, out }, as one geometry
+  // Some of the cards, each { n, variant, size, out }, as one geometry. For
+  // growing it in, each card carries where in the growth it starts popping
+  // and the clump's centre it pops out from, as the shader has them
   function bakeCards(baked, plane, shadeScale) {
     const corners = plane.attributes.position.count
     const count = baked.length
@@ -600,6 +610,8 @@ export function createFoliage() {
     const normals = new Float32Array(count * corners * 3)
     const uvs = new Float32Array(count * corners * 2)
     const colors = new Float32Array(count * corners * 3)
+    const starts = new Float32Array(count * corners)
+    const pivots = new Float32Array(count * corners * 3)
     const index = []
 
     const [A, B, C, D] = [cardA.array, cardB.array, cardC.array, cardD.array]
@@ -641,6 +653,7 @@ export function createFoliage() {
       const tint = clumpTint(cardE.array[n * E_STRIDE + 3], u.variation.value).map((t) => t * shade)
 
       const cell = [variant % 2, Math.floor(variant / 2)]
+      const start = leafStart(cardE.array[n * E_STRIDE], hashOf(n + 5))
 
       for (let v = 0; v < corners; v++) {
         const i = k * corners + v
@@ -658,6 +671,8 @@ export function createFoliage() {
         uvs[i * 2] = (plane.attributes.uv.getX(v) + cell[0]) * 0.5
         uvs[i * 2 + 1] = (plane.attributes.uv.getY(v) + cell[1]) * 0.5
         colors.set(tint, i * 3)
+        starts[i] = start
+        clump.toArray(pivots, i * 3)
       }
       for (let j = 0; j < plane.index.count; j++) index.push(k * corners + plane.index.getX(j))
     }
@@ -667,6 +682,8 @@ export function createFoliage() {
     geometry.setAttribute('normal', new THREE.BufferAttribute(normals, 3))
     geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2))
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3))
+    geometry.setAttribute('growStart', new THREE.BufferAttribute(starts, 1))
+    geometry.setAttribute('growPivot', new THREE.BufferAttribute(pivots, 3))
     geometry.setIndex(index)
     return geometry
   }

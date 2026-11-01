@@ -29,7 +29,7 @@ export const treeSize = { width: 1, height: 1, leaves: true };
 
 const UNFOLD = 0.25; // how much of the growth each ring takes to unfold
 const LEAF_SPREAD = 0.4; // of the growth, from the first leaf popping to the last starting
-const LEAF_POP = 1; // of the growth, each leaf's pop
+const LEAF_JITTER = 0.1; // of the growth, how far a leaf's pop starts off its neighbours'
 
 const BLOW_SECONDS = 1.6; // the old leaves blowing away, cut short when the new tree comes up
 const SHRINK_DELAY = 0; // seconds into the blow before the tree starts scaling down
@@ -60,14 +60,18 @@ export const grownWood = Fn(() => {
   return mix(root, center, k).add(positionGeometry.sub(center).mul(k));
 });
 
+// Where in the growth a leaf card starts popping, by its birth and its own
+// jitter, 0 to 0.5, for the export, which carries it on each card
+export const leafStart = (birth, jitter) =>
+  birth * LEAF_SPREAD + jitter * LEAF_JITTER;
+
 // A leaf card's size: none until the wave reaches it, then a soft pop,
 // swelling a quarter past its size halfway through and settling back, each
-// card on its own beat. It rises gently and lands on its size exactly
+// card on its own beat. It rises gently and lands on its size exactly as
+// the tree has grown, however late it started
 export function grownLeaf(birth, jitter) {
-  const t = growth
-    .sub(birth.mul(LEAF_SPREAD).add(jitter.mul(0.1)))
-    .div(LEAF_POP)
-    .clamp(0, 1);
+  const start = birth.mul(LEAF_SPREAD).add(jitter.mul(LEAF_JITTER));
+  const t = growth.sub(start).div(start.oneMinus()).clamp(0, 1);
   const left = t.oneMinus();
   return float(1).sub(left.mul(left).mul(cos(t.mul(Math.PI * 2))));
 }

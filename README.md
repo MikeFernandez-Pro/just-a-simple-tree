@@ -17,7 +17,7 @@ painted in code.
 - [The panel](#the-panel), with [every control](#every-control)
 - [Exporting](#exporting): [the tree's GLB](#the-trees-glb),
   [the cel look in three.js](#the-cel-look-in-threejs),
-  [levels of detail](#levels-of-detail), [impostors](#impostors),
+  [growing it in](#growing-it-in), [levels of detail](#levels-of-detail), [impostors](#impostors),
   [sprite sheets](#sprite-sheets)
 - [Changing the code](#changing-the-code)
 
@@ -293,11 +293,13 @@ and each level's wood sliders in the LOD preview.
 | control | what it does |
 | --- | --- |
 | **tree** | |
+| growth attributes | adds what grows the tree in, so a game can grow it: see [growing it in](#growing-it-in) |
 | export | saves the tree as a GLB |
 | **tree + LODs** | |
 | levels | how many levels of detail, the full tree included: 2 to 4 |
 | impostor level | adds the impostor as the last level, made as the **impostor** folder sets |
 | LOD0… | read-outs: how many vertices each level holds, counted while the folder is open |
+| growth attributes | adds what grows each level in, as the **tree** folder's does |
 | export | saves the tree with its levels of detail as a GLB |
 | **texture** | |
 | size | the image's width and height: 1024, 2048 or 4096 pixels |
@@ -379,6 +381,9 @@ glTF viewer or engine. Its meshes are:
 - **`young leaves`** and **`turned leaves`**: the cards still unfolding or
   already turned at the **season**, each with its own colours, there
   only when the season has some.
+
+With **growth attributes** ticked, its meshes also carry what grows the
+tree in: see [growing it in](#growing-it-in).
 
 Its textures are PNGs. Under their transparent pixels they keep the leaves'
 colours rather than black, so the leaves' edges don't darken in the
@@ -552,6 +557,188 @@ leaves.material = new THREE.MeshToonMaterial({
   vertexColors: old.vertexColors,
 })
 ```
+
+### Growing it in
+
+A GLB is the tree fully grown, standing still. Tick **growth attributes**,
+in the **tree** or **tree + LODs** folder of the panel's **Export**
+section, and it also carries what the app grows a new tree in from, so a
+game can grow its trees as it plays, each starting when it likes. It adds
+about a third to the tree's GLB. Each mesh gets attributes of its own, which a
+plain viewer ignores and three.js loads in lower case, like `_growbirth`:
+
+| mesh | attribute | what it holds |
+| --- | --- | --- |
+| `wood` | `_GROWBIRTH` | how far along the wood the vertex is, 0 at the ground to 1 at the farthest tip |
+| `wood` | `_GROWCENTER` | the centre of its ring of the branch |
+| `wood` | `_GROWROOT` | the root of its branch, which the ring slides out from |
+| leaves | `_GROWSTART` | where in the growth its card starts popping on, 0 to 0.5 |
+| leaves | `_GROWPIVOT` | the centre of its clump, which the card pops out from |
+
+`grow`, below, puts them to work, after `celShade` or on any other
+material. A growth of 0 is bare ground and 1 the tree fully grown, exactly
+as exported. As it rises, each ring of the wood slides out from its
+branch's root, widening as it goes, and each card pops on from its clump's
+centre, swelling past its size and settling back on it. A mesh without the
+attributes is left as it is: the impostor always shows the tree fully
+grown.
+
+<details>
+<summary><code>grow</code> for <code>WebGLRenderer</code></summary>
+
+```js
+import * as THREE from 'three'
+
+const UNFOLD = 0.25 // how much of the growth each ring of the wood takes to slide out to its place
+
+// The growth in GLSL, the wood's and the leaves', each as its attributes and
+// its code: each ring of the wood slides out from its branch's root and
+// widens as the growth reaches it, and each leaf card pops on from its
+// clump's centre, swelling past its size and settling back on it as the
+// growth reaches 1
+const GLSL = {
+  wood: [
+    `attribute float _growbirth;
+attribute vec3 _growcenter;
+attribute vec3 _growroot;`,
+    `float grown = smoothstep(0.0, 1.0, (growth * ${(1 + UNFOLD).toFixed(3)} - _growbirth) / ${UNFOLD.toFixed(3)});
+transformed = mix(_growroot, _growcenter, grown) + (transformed - _growcenter) * grown;`,
+  ],
+  leaves: [
+    `attribute float _growstart;
+attribute vec3 _growpivot;`,
+    `float t = clamp((growth - _growstart) / (1.0 - _growstart), 0.0, 1.0);
+float size = 1.0 - (1.0 - t) * (1.0 - t) * cos(t * ${(Math.PI * 2).toFixed(6)});
+transformed = _growpivot + (transformed - _growpivot) * size;`,
+  ],
+}
+
+// Each growing copy's material as it was, so a tree cloned from one already
+// grown grows from that, rather than growing twice over
+const ungrown = new WeakMap()
+
+// Growing in a tree from Just a simple tree, for WebGLRenderer, from the
+// attributes its GLB carries with growth attributes ticked: its meshes get
+// copies of their materials, and of their shadows', that grow it as far as
+// growth.value, 0 bare ground to 1 fully grown. Each call makes copies of
+// its own, so each tree can grow on a growth of its own. A mesh without the
+// attributes, like the impostor, is left as it is
+export function grow(tree, growth) {
+  const copies = new Map()
+  tree.traverse((mesh) => {
+    const attributes = mesh.geometry?.attributes ?? {}
+    const glsl = attributes._growbirth ? GLSL.wood : attributes._growstart ? GLSL.leaves : null
+    if (!glsl) return
+    const old = ungrown.get(mesh.material) ?? mesh.material
+    if (!copies.has(old)) copies.set(old, [growing(old, glsl, growth), growing(new THREE.MeshDepthMaterial(), glsl, growth)])
+    const [material, shadow] = copies.get(old)
+    mesh.material = material
+    mesh.customDepthMaterial = shadow
+  })
+  return tree
+}
+
+// A copy of a material that grows, after whatever its own onBeforeCompile
+// does, such as celShade's
+function growing(old, [attributes, code], growth) {
+  const material = old.clone()
+  material.onBeforeCompile = (shader, renderer) => {
+    old.onBeforeCompile(shader, renderer)
+    shader.uniforms.growth = growth
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nuniform float growth;\n${attributes}`)
+      .replace('#include <begin_vertex>', `#include <begin_vertex>\n{\n${code}\n}`)
+  }
+  material.customProgramCacheKey = () => old.customProgramCacheKey() + code
+  ungrown.set(material, old)
+  return material
+}
+```
+
+</details>
+
+<details>
+<summary><code>grow</code> for <code>WebGPURenderer</code></summary>
+
+```js
+import * as THREE from 'three/webgpu'
+import { attribute, cos, float, mix, positionGeometry, smoothstep } from 'three/tsl'
+
+const UNFOLD = 0.25 // how much of the growth each ring of the wood takes to slide out to its place
+
+// The wood: each ring slides out from its branch's root, and widens, as the
+// growth reaches it
+function grownWood(growth) {
+  const center = attribute('_growcenter', 'vec3')
+  const grown = smoothstep(0, 1, growth.mul(1 + UNFOLD).sub(attribute('_growbirth', 'float')).div(UNFOLD))
+  return mix(attribute('_growroot', 'vec3'), center, grown).add(positionGeometry.sub(center).mul(grown))
+}
+
+// A leaf card: it pops on from its clump's centre, swelling past its size
+// and settling back on it as the growth reaches 1
+function grownLeaf(growth) {
+  const pivot = attribute('_growpivot', 'vec3')
+  const start = attribute('_growstart', 'float')
+  const t = growth.sub(start).div(start.oneMinus()).clamp(0, 1)
+  const left = t.oneMinus()
+  const size = float(1).sub(left.mul(left).mul(cos(t.mul(Math.PI * 2))))
+  return pivot.add(positionGeometry.sub(pivot).mul(size))
+}
+
+// Growing in a tree from Just a simple tree, for WebGPURenderer, from the
+// attributes its GLB carries with growth attributes ticked: its meshes get
+// copies of their materials that grow it, and its shadow, as far as growth,
+// a node, 0 bare ground to 1 fully grown. Each call makes copies of its
+// own, so each tree can grow on a growth of its own. A mesh without the
+// attributes, like the impostor, is left as it is
+export function grow(tree, growth) {
+  const copies = new Map()
+  tree.traverse((mesh) => {
+    const attributes = mesh.geometry?.attributes ?? {}
+    const grown = attributes._growbirth ? grownWood : attributes._growstart ? grownLeaf : null
+    if (!grown) return
+    if (!copies.has(mesh.material)) {
+      const old = mesh.material
+      const material = old.isNodeMaterial ? old.clone() : new THREE.MeshStandardNodeMaterial().copy(old)
+      material.alphaTest = old.alphaTest // which a node material's copy leaves out, and the leaves' cut-out with it
+      material.positionNode = grown(growth)
+      copies.set(old, material)
+    }
+    mesh.material = copies.get(mesh.material)
+  })
+  return tree
+}
+```
+
+</details>
+
+Each tree has its own growth. With `WebGLRenderer` it's `{ value }`, and
+each tree gets its own copies of its materials:
+
+```js
+const growth = { value: 0 }
+grow(tree, growth)
+
+// Each frame, from 0 to 1 over 0.9 seconds, fast at first, as in the app
+const t = Math.min(seconds / 0.9, 1)
+growth.value = 1 - (1 - t) ** 2
+```
+
+With `WebGPURenderer` it's a node, such as `uniform(0)` from `three/tsl`,
+and works the same. Or one material grows every tree, each from a number
+on its own meshes, so its clones can share the material:
+
+```js
+const growth = uniform(1).onObjectUpdate(({ object }) => object.userData.growth)
+grow(tree, growth)
+const another = tree.clone()
+another.traverse((part) => (part.userData.growth = 0))
+```
+
+In the app the whole tree springs up meanwhile, its height overshooting
+and then its width, which is the tree's own scale: give it yours, or none.
+On a tree with levels of detail, `grow` the `THREE.LOD` and every level
+grows together.
 
 ### Levels of detail
 
